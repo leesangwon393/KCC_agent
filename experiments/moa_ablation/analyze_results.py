@@ -2,21 +2,28 @@
 usage: python analyze_results.py      -> results/per_case.jsonl, per_turn_tf.jsonl, metrics.csv, tf_metrics.csv, effects.csv, figures/*.png
 Statistics: paired bootstrap (10,000 resamples) over users for the personalization set (cases inside a user are correlated)
 and over cases for the held-out sets; exact two-sided McNemar on discordant pairs; Holm over the 2x2 family per mode."""
-import csv, json, math, random, collections
+import collections
+import csv
+import json
+import math
+import random
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent; RES = HERE / 'results'
+HERE = Path(__file__).resolve().parent
+RES = HERE / 'results'
 ROOT = HERE.parents[1] / 'file-lifecycle-agent'
 CLEAN = set(json.loads((ROOT / 'sft' / 'test_split.json').read_text())['clean'])
 B = 10000
 
 
 def load():
-    free, tf = [], []
-    for p in sorted((RES / 'runs').glob('*.jsonl')):
-        for l in p.read_text().splitlines():
-            r = json.loads(l); (tf if r['stage'] == 'tf' else free).append(r)
-    return free, tf
+    free_runs, teacher_forced_runs = [], []
+    for path in sorted((RES / 'runs').glob('*.jsonl')):
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            target = teacher_forced_runs if row['stage'] == 'tf' else free_runs
+            target.append(row)
+    return free_runs, teacher_forced_runs
 
 
 def runs(rows):
@@ -33,28 +40,60 @@ def frac(a, b): return f'{a}/{b}' if b else '-'
 def pct(a, b): return round(100 * a / b, 1) if b else None
 
 
-def metrics(rs):
-    n = len(rs); ms = [r for r in rs if r['decider'] == 'model']  # tool metrics count model-made calls only (hybrid: rule calls excluded)
-    calls = sum(r['calls'] for r in ms); rej = sum(r['rejected_calls'] for r in ms)
-    ask_gold = [r for r in rs if r['gold_status'] == 'waiting_user']; asked = [r for r in rs if r['pred_status'] == 'waiting_user']
-    m = {'run': rs[0]['run'], 'set': rs[0]['set'], 'mode': rs[0]['mode'], 'group': rs[0]['group'], 'model': rs[0]['model'],
-         'personalization': rs[0]['personalization'], 'n_files': n,
-         'classification_acc': pct(sum(r['correct'] for r in rs), n), 'correct': sum(r['correct'] for r in rs),
-         'task_success': pct(sum(success(r) for r in rs), n),
-         'tool_acceptance': pct(calls - rej, calls), 'tool_calls': calls, 'rejected_calls': rej,
-         'model_decided_cases': len(ms), 'repeat_calls': sum(r['repeat_calls'] for r in ms), 'repeat_per_100_calls': pct(sum(r['repeat_calls'] for r in ms), calls),
-         'loop_case_rate': pct(sum(r['repeat_calls'] > 0 for r in rs), n), 'budget_exceeded': sum(r['budget_exceeded'] for r in rs),
-         'clarification_recall': frac(sum(r['pred_status'] == 'waiting_user' for r in ask_gold), len(ask_gold)),
-         'ask_precision': frac(sum(r['gold_status'] == 'waiting_user' for r in asked), len(asked)),
-         'wrong_assign': sum(r['wrong_assign'] for r in rs), 'unsafe_action_rate': pct(sum((not r['file_untouched']) or r['unsafe_archive'] for r in rs), n),
-         'llm_case_share': pct(sum(r['llm_calls'] > 0 for r in rs), n), 'mean_calls': round(sum(r['calls'] for r in rs) / n, 2),
-         'mean_latency_s': round(sum(r['wall_ms'] for r in rs) / n / 1000, 2),
-         'mean_tokens': round(sum(r['prompt_tokens'] + r['completion_tokens'] for r in rs) / n)}
-    for s in sorted({r['stratum'] for r in rs}):
-        sub = [r for r in rs if r['stratum'] == s]; m[f'acc_{s}'] = frac(sum(r['correct'] for r in sub), len(sub))
-    if rs[0]['set'] == 'test75':
-        sub = [r for r in rs if r['case_id'] in CLEAN]; m['acc_clean66'] = frac(sum(r['correct'] for r in sub), len(sub))
-    return m
+def metrics(rows):
+    metadata = rows[0]
+    count = len(rows)
+    correct = sum(row['correct'] for row in rows)
+    # In hybrid runs, tool metrics count calls made by the model.
+    model_rows = [row for row in rows if row['decider'] == 'model']
+    calls = sum(row['calls'] for row in model_rows)
+    rejected = sum(row['rejected_calls'] for row in model_rows)
+    repeats = sum(row['repeat_calls'] for row in model_rows)
+    expected_questions = [row for row in rows if row['gold_status'] == 'waiting_user']
+    asked_questions = [row for row in rows if row['pred_status'] == 'waiting_user']
+    correct_questions = sum(
+        row['pred_status'] == 'waiting_user' for row in expected_questions
+    )
+
+    result = {
+        'run': metadata['run'],
+        'set': metadata['set'],
+        'mode': metadata['mode'],
+        'group': metadata['group'],
+        'model': metadata['model'],
+        'personalization': metadata['personalization'],
+        'n_files': count,
+        'classification_acc': pct(correct, count),
+        'correct': correct,
+        'task_success': pct(sum(success(row) for row in rows), count),
+        'tool_acceptance': pct(calls - rejected, calls),
+        'tool_calls': calls,
+        'rejected_calls': rejected,
+        'model_decided_cases': len(model_rows),
+        'repeat_calls': repeats,
+        'repeat_per_100_calls': pct(repeats, calls),
+        'loop_case_rate': pct(sum(row['repeat_calls'] > 0 for row in rows), count),
+        'budget_exceeded': sum(row['budget_exceeded'] for row in rows),
+        'clarification_recall': frac(correct_questions, len(expected_questions)),
+        'ask_precision': frac(correct_questions, len(asked_questions)),
+        'wrong_assign': sum(row['wrong_assign'] for row in rows),
+        'unsafe_action_rate': pct(
+            sum(not row['file_untouched'] or row['unsafe_archive'] for row in rows), count
+        ),
+        'llm_case_share': pct(sum(row['llm_calls'] > 0 for row in rows), count),
+        'mean_calls': round(sum(row['calls'] for row in rows) / count, 2),
+        'mean_latency_s': round(sum(row['wall_ms'] for row in rows) / count / 1000, 2),
+        'mean_tokens': round(
+            sum(row['prompt_tokens'] + row['completion_tokens'] for row in rows) / count
+        ),
+    }
+    for stratum in sorted({row['stratum'] for row in rows}):
+        subset = [row for row in rows if row['stratum'] == stratum]
+        result[f'acc_{stratum}'] = frac(sum(row['correct'] for row in subset), len(subset))
+    if metadata['set'] == 'test75':
+        subset = [row for row in rows if row['case_id'] in CLEAN]
+        result['acc_clean66'] = frac(sum(row['correct'] for row in subset), len(subset))
+    return result
 
 
 def failure(r):
