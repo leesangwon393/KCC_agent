@@ -4,10 +4,32 @@ const {chromium}=require('playwright');const path=require('node:path');const ass
  for(const width of [1440,390,320]){
   const page=await browser.newPage({viewport:{width,height:1000},isMobile:width<760,hasTouch:width<760});const errors=[],commands=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
   const link={id:'mac',label:'My Mac',connected:true,commands:[],snapshot:{catalog:[{id:'recommended',name:'경제학개론',desc:'과목 자료'},{id:'chosen',name:'프로젝트 기획 자료'}],assets:[{id:'file',name:'수업_강의자료.pdf',why:['과목 폴더를 확인해 주세요.'],run:{status:'waiting_user',question:'어느 폴더의 자료인가요?',candidates:['recommended']}}]}};
+  link.snapshot.assets.push(
+    {id:'approve', name:'발표안.PDF'.normalize('NFD'), plan:{action:'file',target:'발표안.PDF'}},
+    {id:'other', name:'메모.txt'},
+    {id:'done', name:'이동됨.pdf', archived:true}
+  );
   await page.route('http://localhost/**',route=>{const u=new URL(route.request().url());if(u.pathname==='/api/v1/auth/session/')return route.fulfill({json:{authenticated:true,username:'tester',csrf:'test',onboarding_completed:true}});if(u.pathname==='/api/v1/agent/status/')return route.fulfill({json:{links:[link]}});if(u.pathname==='/api/v1/agent/commands/'){commands.push(route.request().postDataJSON());return route.fulfill({json:{id:'cmd'}})}if(u.pathname.startsWith('/api/'))return route.fulfill({json:{}});return route.fulfill({path:path.join(__dirname,'../dist',u.pathname==='/'?'index.html':u.pathname.slice(1))})});
   await page.goto('http://localhost/#review');const card=page.locator('#review-list [data-asset=file]');await card.waitFor();
+  const search = page.locator('#review-search');
+  const results = page.locator('#review-list [data-asset]:visible');
+  assert.equal(await results.count(), 3);
+  await search.fill('발표안 pdf');
+  assert.equal(await results.count(), 1);
+  assert.equal(await results.first().getAttribute('data-asset'), 'approve');
+  await page.locator('[data-review-filter=question]').click();
+  assert.equal(await results.count(), 0);
+  await search.fill('경제학개론 수업');
+  assert.equal(await results.count(), 1);
+  await page.locator('#review-reset').click();
+  assert.equal(await results.count(), 3);
   assert.equal(await card.locator('[data-review-method=existing]').getAttribute('aria-pressed'),'true');
-  await card.locator('.agent-project').selectOption('chosen');assert.equal(commands.length,0);
+  await card.locator('.agent-project').selectOption('chosen');
+  await page.locator('[data-review-filter=approval]').click();
+  assert.equal(await results.count(), 1);
+  await page.locator('[data-review-filter=question]').click();
+  assert.equal(await card.locator('.agent-project').inputValue(), 'chosen');
+  assert.equal(commands.length,0);
   await card.locator('[data-review-method=keep]').click();assert.equal(await card.locator('[data-method-panel=keep]').isVisible(),true);assert.equal(await card.locator('[data-method-panel=existing]').isVisible(),false);assert.equal(commands.length,0);
   await card.locator('[data-review-method=existing]').click();assert.equal(await card.locator('.agent-project').inputValue(),'chosen');
   if(width!==320)await page.screenshot({path:`/tmp/moa-onboarding-qa/review-controls-${width}.png`});

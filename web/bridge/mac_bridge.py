@@ -59,6 +59,10 @@ def public_state(raw):
                    "folders": {str(project.get('id')): sum(asset.get('project') == project.get('id') for asset in assets) for project in raw.get('catalog', [])}},
         "pending": raw.get("pending", 0),
     }
+    metrics = raw.get('automation')
+    keys = ('moved', 'automatic', 'assisted', 'reclassified')
+    if isinstance(metrics, dict) and all(type(metrics.get(k)) is int and metrics[k] >= 0 for k in keys):
+        result['automation'] = {key: metrics[key] for key in keys}
     # A first scan may contain thousands of files. Keep the relay below nginx's body limit.
     while result['assets'] and len(json.dumps(result, ensure_ascii=False).encode()) > 750_000:
         del result['assets'][-25:]

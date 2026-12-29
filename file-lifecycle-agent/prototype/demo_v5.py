@@ -273,7 +273,7 @@ class Watcher(threading.Thread):
                     can_auto = not require_confirmation and (p in self.auto or strict_ok)
                 if can_auto and plan and plan['action'] == 'file':
                     # Auto inbox (iPhone captures): the user captured on purpose, so a confident 'file' plan runs now; undo stays on the page.
-                    try: self.d.engine().execute(aid, plan); text = f'{CAT[a["project"]]["name"]} 폴더에 자동 저장 (되돌리기 가능)'
+                    try: self.d.engine().execute(aid, plan, automatic=True); text = f'{CAT[a["project"]]["name"]} 폴더에 자동 저장 (되돌리기 가능)'
                     except Exception as exc: text += f' · 자동 저장 실패: {exc}'
                 self.d.events.append({'path': rel, 'text': text}); self.d.events = self.d.events[-20:]; self.d.version += 1
                 filed = self.d.engine().data['assets'][aid]['path'] != rel
@@ -348,6 +348,7 @@ class Demo:
         assets.sort(key=lambda x: x['original'])
         return {'capabilities': ['preview', 'preferences'] + (['expiry'] if self.expiry else []) + (['cleanup_scan'] if self.cleanup else []),
                 'preferences': self.preferences.public(), 'expiry': self.expiry.public() if self.expiry else None,
+                'automation': e.automation_metrics(),
                 'controller': self.name, 'root': str(self.root), 'assets': assets, 'journal': e.data['journal'][-20:],
                 'catalog': [{'id': k, 'name': v['name'], 'desc': v['desc'], 'status': e.data['projects'].get(k)} for k, v in CAT.items()],
                 'cleanup': self.cleanup.public() if self.cleanup else None,

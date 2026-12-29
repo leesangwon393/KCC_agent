@@ -72,3 +72,13 @@ class ServerUrlTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AutomationTests(unittest.TestCase):
+    def test_only_counters_survive_truncation(self):
+        counts = dict(moved=600, automatic=580, assisted=20, reclassified=3)
+        snapshot = public_state({'automation': dict(counts, path='/private'),
+                                 'assets': [{'id': str(i)} for i in range(600)]})
+        self.assertEqual(snapshot['automation'], counts)
+        self.assertTrue(snapshot['assets_truncated'])
+        self.assertNotIn('automation', public_state({}))

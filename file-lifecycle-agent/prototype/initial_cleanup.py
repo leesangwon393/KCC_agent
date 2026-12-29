@@ -382,7 +382,7 @@ class InitialCleanup:
         except Exception:
             if config_written: atomic(self.demo.projects_path, previous_projects)
             group['status'] = 'pending'
-            for aid in reversed(moved): self.demo.engine().undo(aid)
+            for aid in reversed(moved): self.demo.engine().undo(aid, rollback=True)
             engine = self.demo.engine()
             for aid in group['asset_ids']: engine.data['assets'][aid].update(project=previous[aid].get('project'), reason=previous[aid].get('reason'))
             if created:

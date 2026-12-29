@@ -10,10 +10,11 @@ const assert=require('node:assert/strict');
  page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
  let authenticated=true,sessionCalls=0;
  const link={id:'mac-1',label:'My Mac',connected:true,commands:[],snapshot:{catalog:[{id:'p',name:'실제 프로젝트',desc:'프로젝트 설명'}],assets:[{id:'a',name:'실제파일.txt',project:'p',why:['실제 근거'],plan:{action:'file',target:'/project/실제파일.txt'},run:{status:'waiting_user',candidates:['p']}}],trashed:[{i:0,name:'설치파일.dmg'}]}};
+ const links = [link];
  await page.route('http://localhost/**',async route=>{
  const url=new URL(route.request().url());let body;
  if(url.pathname==='/api/v1/auth/session/'){sessionCalls++;body={authenticated,csrf:'test',username:'tester'};}
- else if(url.pathname==='/api/v1/agent/status/')body={links:[link]};
+ else if(url.pathname==='/api/v1/agent/status/')body={links};
  else if(url.pathname==='/api/v1/agent/commands/'){commands.push(route.request().postDataJSON());body={id:'command'};}
  else if(url.pathname==='/api/v1/auth/logout/'){authenticated=false;body={};}
  if(body!==undefined)return route.fulfill({json:body});
@@ -26,6 +27,29 @@ const assert=require('node:assert/strict');
  await page.waitForFunction(()=>document.querySelector('#recent-files').textContent.includes('실제파일.txt'));
  assert.equal(sessionCalls,1,'Initial page load should request one CSRF session');
  assert.equal(await page.locator('#stat-folders').textContent(),'1');
+ const panel = page.locator('#automation');
+ assert.match(await panel.innerText(), /집계 기록/);
+ const counts = {moved: 10, automatic: 7, assisted: 3, reclassified: 1};
+ link.snapshot.automation = counts;
+ await page.evaluate(() => document.querySelector('.desktop-nav [data-page=home]').click());
+ await panel.getByText('70.0%', {exact:true}).waitFor({timeout:8000});
+ assert.equal(await panel.locator('[data-rate=assisted] strong').innerText(), '30.0%');
+ assert.equal(await panel.locator('[data-rate=reclassified] strong').innerText(), '10.0%');
+ const secondary = {id:'mac-2', label:'Second Mac', connected:false,
+   snapshot:{assets:[], catalog:[], automation:{moved:4, automatic:0, assisted:4, reclassified:0}}};
+ links.push(secondary);
+ const reloadHome = () => page.evaluate(() => document.querySelector('.desktop-nav [data-page=home]').click());
+ await reloadHome();
+ await panel.getByText('50.0%', {exact:true}).first().waitFor({timeout:8000});
+ await panel.locator('select').selectOption('mac-2');
+ assert.equal(await panel.locator('[data-rate=assisted] strong').innerText(), '100.0%');
+ assert.match(await panel.innerText(), /마지막 수신/);
+ await page.setViewportSize({width:390,height:850});
+ assert.equal(await panel.evaluate(el => el.scrollWidth > el.clientWidth), false);
+ await page.setViewportSize({width:1440,height:900});
+ links.pop();
+ await reloadHome();
+ await panel.getByText('70.0%', {exact:true}).waitFor({timeout:8000});
  await page.locator('.desktop-nav [data-page="files"]').click();
  await page.locator('#file-search').fill('없는파일');assert.equal(await page.locator('#all-files [data-asset]').count(),0);
  await page.locator('#file-search').fill('실제 프로젝트');assert.equal(await page.locator('#all-files [data-asset]').count(),1);

@@ -67,14 +67,15 @@ class Lifecycle:
             return {'action':'file','reason':'project folder','target':target}
         if self.data['projects'].get(proj)!='completed': return {'action':'keep','reason':'active project'}
         return {'action':'archive','reason':'explicit completed project','target':f'archive/{proj}/{a["path"]}'}
-    def execute(self,aid,plan,crash=False):
+    def execute(self,aid,plan,crash=False, *, automatic=False):
         if plan!=self.plan(aid): raise ValueError('stale plan')
         if plan['action'] not in ('archive','file'): return False
         a=self.data['assets'][aid]; src=self.path(a['path']); dst=self.path(plan['target'])
         if sha(src)!=a['hash']: raise ValueError('changed source')
         if dst.exists(): raise FileExistsError(dst)
         dst.parent.mkdir(parents=True,exist_ok=True)
-        j={'asset':aid,'src':a['path'],'dst':plan['target'],'hash':a['hash'],'state':'prepared'}
+        j={'asset':aid,'src':a['path'],'dst':plan['target'],'hash':a['hash'],'state':'prepared',
+           'mode': 'auto' if automatic else 'approved', 'project': a['project']}
         self.data['journal'].append(j); self.save()
         os.link(src,dst) # atomic no-overwrite; originals retained until journal is durable
         if sha(dst)!=a['hash']:
@@ -94,10 +95,39 @@ class Lifecycle:
             elif src.exists() and not dst.exists(): j['state']='rolled_back'
             else: raise ValueError('recovery needs review')
         if changed or not self.db.exists(): self.save()
-    def undo(self,aid):
+    def undo(self,aid, *, rollback=False):
         a=self.data['assets'][aid]; src=self.path(a['path']); dst=self.path(a['original'])
         if dst.exists(): raise FileExistsError(dst)
         if sha(src)!=a['hash']: raise ValueError('changed archive')
         dst.parent.mkdir(parents=True,exist_ok=True); os.link(src,dst); src.unlink()
         # recover() only replays 'prepared' entries, so an 'undone' record is history only.
-        self.data['journal'].append({'asset':aid,'src':a['path'],'dst':a['original'],'hash':a['hash'],'state':'undone'}); a['path']=a['original']; self.save()
+        if rollback:
+            # A failed batch restores the previous state, not a user correction.
+            for move in reversed(self.data['journal']):
+                if move['asset'] == aid and move['state'] == 'done' and move['dst'] == a['path']:
+                    move['state'] = 'rolled_back'
+                    break
+        else:
+            self.data['journal'].append({'asset':aid,'src':a['path'],'dst':a['original'],'hash':a['hash'],'state':'undone'})
+        a['path'] = a['original']
+        self.save()
+
+    def automation_metrics(self):
+        # Count distinct files with recorded moves, including moves later undone.
+        first_project = {}
+        assisted = set()
+        corrected = set()
+        for event in self.data['journal']:
+            aid = event['asset']
+            if event['state'] == 'undone' and aid in first_project:
+                assisted.add(aid)
+            if event['state'] != 'done' or event.get('mode') not in ('auto', 'approved'):
+                continue
+            project = event['project']
+            if first_project.setdefault(aid, project) != project:
+                corrected.add(aid)
+            if event['mode'] == 'approved':
+                assisted.add(aid)
+        total = len(first_project)
+        return {'moved': total, 'automatic': total - len(assisted),
+                'assisted': len(assisted), 'reclassified': len(corrected)}

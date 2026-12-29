@@ -8,9 +8,140 @@ const reviewChoices=new Map();
 async function api(path,body){const response=await fetch('/api/v1/'+path,{method:body?'POST':'GET',credentials:'same-origin',headers:body?{'Content-Type':'application/json','X-CSRFToken':csrf}:{},body:body?JSON.stringify(body):undefined});const result=await response.json().catch(()=>({detail:'서버 응답을 읽을 수 없습니다.'}));if(!response.ok){const error=new Error(result.detail||result.error||`HTTP ${response.status}`);error.fields=result.errors||{};throw error;}return result}
 async function session(){try{const s=await api('auth/session/');csrf=s.csrf;authenticated=s.authenticated;window.MoaSession={authenticated:s.authenticated,username:s.username,display_name:s.display_name};document.dispatchEvent(new CustomEvent("moa-session",{detail:window.MoaSession}));document.getElementById('agent-login').hidden=authenticated;document.getElementById('signup-form').hidden=authenticated;document.getElementById('signup-already').hidden=!authenticated;document.getElementById('agent-live').hidden=!authenticated;document.getElementById('agent-account').textContent=s.username?`${s.display_name||s.username}`:' ';renderWorkspace();if(authenticated&&!s.onboarding_completed&&!location.hash&&!['localhost','127.0.0.1'].includes(location.hostname))page('onboarding');if(authenticated)await refresh();else{latest=[];reviewChoices.clear();renderWorkspace()}}catch(e){loadError='서버 연결 실패: '+e.message;renderWorkspace();document.getElementById('agent-login-error').textContent=e.message}}
 const needsReview=a=>!a.archived&&!a.keep&&!a.trashed;
-const group=(link,html)=>`<section data-link="${esc(link.id)}"><h3>${esc(link.label)} · ${link.connected?(link.snapshot?.agent_available===false?'연결됨 · 파일 분석 중':'연결됨'):'연결 끊김 · 마지막 수신 상태'}</h3>${html}</section>`;
+const groupHeading = link => `<h3>${esc(link.label)} · ${link.connected?(link.snapshot?.agent_available===false?'연결됨 · 파일 분석 중':'연결됨'):'연결 끊김 · 마지막 수신 상태'}</h3>`;
+const group=(link,html)=>`<section data-link="${esc(link.id)}">${groupHeading(link)}${html}</section>`;
+const reviewToolbar = document.getElementById('review-tools');
+const reviewList = document.getElementById('review-list');
+const reviewSearch = document.getElementById('review-search');
+const reviewReset = document.getElementById('review-reset');
+const reviewTabs = reviewToolbar.querySelectorAll('[data-review-filter]');
+let reviewFilter = 'all';
+
+function resetReviewFilters() {
+  reviewSearch.value = '';
+  reviewFilter = 'all';
+}
+
+function normalizeReview(value) {
+  // macOS filenames and typed Korean can use different Unicode forms.
+  return String(value ?? '').normalize('NFC').toLowerCase();
+}
+
+function reviewRow({a, l}) {
+  const ids = new Set(a.run?.candidates || []);
+  if (a.project) ids.add(a.project);
+  const folders = (l.snapshot.catalog || []).filter(p => ids.has(p.id)).map(p => p.name);
+  const terms = [basename(a.name || a.original || a.path) || a.id, l.label,
+    ...folders, a.run?.question, ...(a.why || []).slice(0, 4)];
+  let status = 'other';
+  if (a.run?.status === 'waiting_user') status = 'question';
+  else if (['file', 'archive'].includes(a.plan?.action)) status = 'approval';
+  return `<section data-link="${esc(l.id)}" data-review-state="${status}"
+    data-review-text="${esc(normalizeReview(terms.join(' ')))}">${groupHeading(l)}${assetHTML(a,l)}</section>`;
+}
+
+function applyReviewFilters() {
+  const terms = normalizeReview(reviewSearch.value).split(/\s+/).filter(Boolean);
+  const counts = {all: 0, question: 0, approval: 0, other: 0};
+  let visible = 0;
+  for (const row of reviewList.querySelectorAll(':scope > [data-review-state]')) {
+    const state = row.dataset.reviewState;
+    const match = terms.every(term => row.dataset.reviewText.includes(term));
+    if (match) {
+      counts.all++;
+      counts[state]++;
+    }
+    row.hidden = !match || (reviewFilter !== 'all' && state !== reviewFilter);
+    if (!row.hidden) visible++;
+  }
+  for (const tab of reviewTabs) {
+    const key = tab.dataset.reviewFilter;
+    tab.setAttribute('aria-pressed', String(reviewFilter === key));
+    tab.querySelector('span').textContent = counts[key];
+  }
+  reviewReset.disabled = !reviewSearch.value && reviewFilter === 'all';
+  document.getElementById('review-matches').textContent = visible
+    ? `개별 파일 ${visible}개` : '조건에 맞는 개별 파일이 없어요.';
+}
+
+function renderReview(pending, cleanupHTML, limited, blank) {
+  const rows = pending.filter(({a,l}) => !(l.snapshot?.cleanup?.groups || []).some(
+    group => group.status === 'pending' && group.files?.some(file => file.id === a.id)
+  ));
+  reviewToolbar.hidden = !rows.length;
+  if (!rows.length) resetReviewFilters();
+  document.getElementById('review-limited').hidden = !limited;
+  reviewList.innerHTML = cleanupHTML + rows.map(reviewRow).join('') || blank;
+  if (rows.length) applyReviewFilters();
+}
+
+reviewSearch.addEventListener('input', applyReviewFilters);
+for (const tab of reviewTabs) {
+  tab.addEventListener('click', () => {
+    reviewFilter = tab.dataset.reviewFilter;
+    applyReviewFilters();
+  });
+}
+reviewReset.addEventListener('click', () => {
+  resetReviewFilters();
+  applyReviewFilters();
+  reviewSearch.focus();
+});
+
+const automationPanel = document.getElementById('automation');
+const deviceFilter = document.getElementById('automation-device');
+const rateDefinitions = [
+  ['automatic', '자동 처리율'],
+  ['assisted', '사용자 개입률'],
+  ['reclassified', '재분류율']
+];
+
+function renderAutomation(links) {
+  automationPanel.hidden = !links.length;
+  const devices = [new Option('전체 기기', '')];
+  for (const link of links) devices.push(new Option(link.label, link.id));
+  const previous = deviceFilter.value;
+  deviceFilter.replaceChildren(...devices);
+  deviceFilter.value = devices.some(option => option.value === previous) ? previous : '';
+  deviceFilter.hidden = links.length < 2;
+  updateRates(links);
+}
+
+function updateRates(links) {
+  const selected = links.filter(link => !deviceFilter.value || String(link.id) === deviceFilter.value);
+  const scope = document.getElementById('automation-scope');
+  const rates = document.getElementById('automation-rates');
+  const totals = {moved: 0, automatic: 0, assisted: 0, reclassified: 0};
+  let reporting = 0;
+  let stale = false;
+  for (const link of selected) {
+    const data = link.snapshot?.automation;
+    if (!data || !Object.keys(totals).every(key => Number.isSafeInteger(data[key]) && data[key] >= 0)) continue;
+    if (data.automatic + data.assisted !== data.moved || data.reclassified > data.moved) continue;
+    reporting++;
+    if (!link.connected || link.snapshot.agent_available === false) stale = true;
+    for (const key of Object.keys(totals)) totals[key] += data[key];
+  }
+  const notes = [`누적 이동 파일 ${totals.moved.toLocaleString('ko-KR')}개`];
+  if (!reporting) notes[0] = '집계 기록을 기다리고 있어요. Mac 에이전트와 브리지의 업데이트를 확인해 주세요.';
+  else if (!totals.moved) notes[0] = '첫 파일 이동이 완료되면 비율이 표시됩니다.';
+  if (reporting && reporting < selected.length) notes.push(`기기 ${selected.length}대 중 ${reporting}대 집계`);
+  if (stale) notes.push('마지막 수신 기록 포함');
+  scope.textContent = notes.join(' · ');
+  rates.innerHTML = rateDefinitions.map(([key, label]) => {
+    const count = totals[key];
+    const percent = totals.moved ? count / totals.moved * 100 : 0;
+    const value = totals.moved ? percent.toFixed(1) + '%' : '—';
+    const fraction = totals.moved ? `${count.toLocaleString('ko-KR')} / ${totals.moved.toLocaleString('ko-KR')}개` : '';
+    return `<div data-rate="${key}"><span>${label}</span><strong>${value}</strong>
+      <small>${fraction}</small><div class="rate-track" aria-hidden="true"><i style="width:${percent}%"></i></div></div>`;
+  }).join('');
+}
+
+deviceFilter.addEventListener('change', () => updateRates(authenticated ? latest : []));
 function renderWorkspace(){
  const links=authenticated?latest:[],entries=links.flatMap(l=>(l.snapshot?.assets||[]).map(a=>({a,l}))),folders=links.flatMap(l=>(l.snapshot?.catalog||[]).map(p=>({...p,key:l.id+':'+p.id,l}))),pending=entries.filter(({a})=>needsReview(a));
+ renderAutomation(links);
  document.dispatchEvent(new CustomEvent('moa-workspace',{detail:{authenticated,links}}));
  const blank=`<div class="empty">${esc(loadError||(!authenticated?'연결 화면에서 로그인하면 실제 파일이 표시됩니다.':links.length?'수신된 항목이 없습니다.':'Mac 에이전트와 브리지를 실행해 주세요.'))}<button class="ghost" data-page="connection">연결 확인</button></div>`;
  const pendingCount=links.reduce((sum,link)=>sum+(link.snapshot?.counts?.pending??(link.snapshot?.assets||[]).filter(needsReview).length),0);
@@ -22,6 +153,8 @@ function renderWorkspace(){
  document.querySelector('.status-word').textContent=!authenticated?'연결 확인':links.some(l=>l.connected)?'연결됨':'연결 대기';
  document.getElementById('review-count').textContent=`${pendingCount}개 대기`;
  if(!authenticated){
+  reviewToolbar.hidden = true;
+  resetReviewFilters();
   for(const id of ['files-cleanup','folders-cleanup']){const target=document.getElementById(id);if(target)target.innerHTML='';}
   for(const id of ['recent-files','pending-summary','folder-summary','all-files','review-list','folder-list','folder-detail','scheduled-list','deleted-list','journal-list'])put(id,blank);
   return;
@@ -36,7 +169,7 @@ function renderWorkspace(){
  const limited=links.filter(link=>link.snapshot?.assets_truncated);
  const limitNote=limited.length?`<div class="empty">전체 ${links.reduce((sum,link)=>sum+(link.snapshot?.counts?.files??link.snapshot.assets.length),0)}개 중 최근 ${entries.length}개를 표시합니다. 검색은 현재 표시한 파일 안에서 진행해요.</div>`:'';
  put('all-files',limitNote+entries.filter(({a,l})=>(fileFilter==='all'||(fileFilter==='other'?needsReview(a):!needsReview(a)))&&(!q||`${a.name} ${(l.snapshot.catalog||[]).find(p=>p.id===a.project)?.name||''}`.toLowerCase().includes(q))).map(row).join(''));
- put('review-list',cleanupHTML+pending.filter(({a,l})=>!(l.snapshot?.cleanup?.groups||[]).some(group=>group.status==='pending'&&group.files?.some(file=>file.id===a.id))).map(row).join(''));
+ renderReview(pending, cleanupHTML, limited.length > 0, blank);
  put('folder-list',folders.map(p=>`<button data-live-folder="${esc(p.key)}" class="${liveFolder===p.key?'active':''}">${esc(p.name)} · ${esc(p.l.label)}</button>`).join(''));
  const folder=folders.find(p=>p.key===liveFolder)||folders[0];
  put('folder-detail',folder?`<h2>${esc(folder.name)}</h2><p>${esc(folder.desc||'프로젝트 설명 없음')}</p><p>프로젝트 지침 수정은 Mac에서 _project.md를 편집해 주세요.</p>${entries.filter(({a,l})=>l.id===folder.l.id&&a.project===folder.id).map(row).join('')}`:'');
