@@ -1,13 +1,29 @@
-# KCC 파일 라이프사이클 에이전트 · 모아
+# 모아 (MOA) · macOS 파일 정리 에이전트
 
-> 다운로드한 강의자료와 아이폰·맥 캡처를 맞는 폴더에 알아서 정리하는 **맥 로컬 에이전트**와,
-> 그 상태를 보고 결정을 내리는 **웹(모아)** 입니다.
+다운로드한 강의자료와 iPhone·Mac 스크린샷을 읽고 프로젝트 폴더에 정리합니다. Mac 에이전트가 규칙·OCR·로컬 LLM으로 분류하고, 웹 화면에서 보류된 분류를 승인하거나 이동을 되돌릴 수 있습니다.
 
-![architecture](file-lifecycle-agent/docs/figures/architecture.png)
+**결과** · Qwen3-1.7B의 도구 호출 수락률 **76.9% → 99.3%** (수집 평가 27개, 모델 단독, LoRA 684턴 어댑터). 별도 테스트 66개에서 규칙 단독 대비 규칙+LoRA 분류 정확도 **66.7% → 77.3%**를 재현했습니다.
 
-## 🚀 간편 시작: Mac 웹앱 + iCloud Drive
+**수상** · 제1회 AI Agent 미니 캡스톤 대회 동상 (2026.11, 팀 수상)  
+[실험 결과와 재현 조건](experiments/moa_ablation/results/report.md) · [실험 코드](experiments/moa_ablation/) · [팀 원본 저장소](https://github.com/molba2see/KCC_agent)
 
-최상위 **모아 시작.command**를 더블클릭 → 모아에서 **iCloud Drive 연결** → 이후 **Dock의 모아**로 실행합니다. Python과 실행기 설정은 자동으로 진행합니다. 자세한 내용은 [설치와 동작 범위](web/local/README.md)를 보세요.
+## 실행
+
+**Mac에 연결하려면** 저장소의 `모아 시작.command`를 열어 연결 프로그램을 설치한 뒤, 모아 웹에서 **이 Mac 연결하기**를 선택합니다. 첫 설치에는 인터넷이 필요합니다. 로컬 웹 환경, iCloud 연결 및 설치 범위는 [Mac 설치 안내](web/local/README.md)를 참고하세요.
+
+**개발용 데모 에이전트는** macOS와 Python 3.11 이상에서 저장소 루트 기준으로 실행합니다. 이 명령은 데모 작업 공간을 사용합니다.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r file-lifecycle-agent/requirements.txt
+.venv/bin/python file-lifecycle-agent/prototype/demo_v5.py --port 8791
+```
+
+[로컬 데모 상태](http://127.0.0.1:8791/api/state) · [웹 UI·Django API·브리지까지 실행](LOCAL_SETUP.md)
+
+## 동작 구조
+
+![Mac 에이전트, 웹, 브리지 구성](file-lifecycle-agent/docs/figures/architecture.png)
 
 ## 구성
 
