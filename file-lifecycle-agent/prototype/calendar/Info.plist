@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.kcc.agent.calendar</string>
+<key>CFBundleExecutable</key><string>kcc-calendar</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+<key>CFBundleName</key><string>KCC Calendar Bridge</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>캡처에서 확인한 일정을 등록하고 중복 확인 및 등록 취소를 수행합니다.</string>
+</dict></plist>

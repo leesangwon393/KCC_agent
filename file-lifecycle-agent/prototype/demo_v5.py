@@ -14,6 +14,7 @@ from profile_learn import learn, profile_text, rule_note, make_caption
 from digest import parse_reply, guide, user_active, propose_folders, MIN_FILES
 from expiry import Expiry
 from preferences import Preferences
+import mac_calendar, screenshot_event
 from tasks_v5 import CATALOG, SHARED, FILLER, INJECT, NOISE_TEXT
 
 HERE = Path(__file__).resolve().parent
@@ -88,6 +89,14 @@ def ask_folder(demo, aid, name, guess):
                 text = f'{pick} 폴더에 저장 (이 페이지는 다음부터 자동)'
         except Exception as exc: text = f'저장 실패: {exc}'
         demo.events.append({'path': name, 'text': text}); demo.events = demo.events[-20:]; demo.version += 1
+
+
+def add_event(ev):
+    """Screenshot with a date and time -> Calendar. The bridge dedups by source_key, so a re-taken screenshot adds nothing."""
+    try: r = mac_calendar.create_event(ev, confirmed=True)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc: print('calendar: failed:', ev['title'], exc, flush=True); return
+    print('calendar:', r.get('status'), ev['title'], ev['start'], flush=True)
+    if r.get('status') == 'created': notify('캘린더에 추가했어요', f"{ev['title']} · {ev['start'][5:16].replace('T', ' ')}")
 
 
 def notify(title, text):
@@ -198,8 +207,11 @@ class Watcher(threading.Thread):
             tmp.replace(self.seen_file)
 
     def rename(self, p):
-        try: cap = make_caption(None if self.d.ctl is rule_controller else self.d.ctl, content(p))
-        except (ToolError, OSError) as exc: print('watcher: caption failed:', p.name, exc, flush=True); cap = None
+        try: text = content(p); cap = make_caption(None if self.d.ctl is rule_controller else self.d.ctl, text)
+        except (ToolError, OSError) as exc: print('watcher: caption failed:', p.name, exc, flush=True); cap = text = None
+        if text and os.environ.get('KCC_CALENDAR_APP'):
+            ev = screenshot_event.parse(text, cap or p.stem)
+            if ev: threading.Thread(target=add_event, args=(ev,), daemon=True).start()  # the bridge takes seconds; don't hold the lock
         if cap:
             new = p.with_name(cap + p.suffix)
             used = {a['original'] for a in self.d.engine().data['assets'].values()}  # an earlier capture may already be filed under this name
